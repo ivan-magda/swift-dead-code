@@ -4,7 +4,32 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    # Let a new release settle for three weeks first; security updates skip the wait.
+    cooldown:
+      default-days: 21
+    groups:
+      actions:
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  # Only the root package: the packages under Tests/Fixtures are test inputs, not dependencies.
   - package-ecosystem: swift
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 21
+      semver-major-days: 30
+      semver-minor-days: 21
+      semver-patch-days: 14
+    groups:
+      # Major versions, such as a new swift-syntax, still come one per pull request.
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
