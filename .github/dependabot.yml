@@ -1,6 +1,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
+    assignees:
+      - ivan-magda
     directory: /
     schedule:
       interval: weekly
@@ -16,6 +18,8 @@ updates:
         patterns: ["*"]
   # Only the root package: the packages under Tests/Fixtures are test inputs, not dependencies.
   - package-ecosystem: swift
+    assignees:
+      - ivan-magda
     directory: /
     schedule:
       interval: weekly
