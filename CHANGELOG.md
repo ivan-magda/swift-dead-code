@@ -2,6 +2,10 @@
 
 Notable changes to swift-dead-code. Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.1.4 (2026-12-17)
+
+- Updated XcodeProj to 9.17.8 and Yams to 6.3.0.
+
 ## 0.1.3 (2026-11-03)
 
 - `baseline` fails, and `baseline --write` refuses to write, when the scans report no
