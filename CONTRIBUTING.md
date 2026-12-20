@@ -17,5 +17,7 @@ Issues and pull requests are welcome. For anything larger than a fix, open an is
 - A bug fix comes with a test that fails without it.
 - When a check's rules, the configuration or the CLI's output change, the README,
   `docs/DESIGN.md` and the skill in `skills/removing-dead-code/` change with them.
+- When the CLI's output changes, rerecord the README demo with [VHS](https://github.com/charmbracelet/vhs):
+  `vhs docs/assets/demo.tape`.
 
 [`AGENTS.md`](AGENTS.md) has the architecture in short, for people and coding agents alike.
