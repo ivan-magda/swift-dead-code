@@ -70,22 +70,6 @@ struct ConfigurationLoaderTests {
   }
 
   @Test
-  func aPathThroughTheCurrentDirectoryNamesTheSameFile() throws {
-    // given: `--config ./.deadcode.yml`; the gate tells the configuration file from the files
-    // that mention others by its repository path.
-    let directory = ExampleConfigurationTests.examples
-
-    // when
-    let configuration = try ConfigurationLoader.load(
-      root: directory,
-      path: "./deadcode-swiftpm.yml"
-    )
-
-    // then
-    #expect(configuration.sourcePath == "deadcode-swiftpm.yml")
-  }
-
-  @Test
   func missingFileMeansDefaults() throws {
     // given
     let directory = FixtureProject.fixtures
@@ -117,21 +101,26 @@ struct ConfigurationLoaderTests {
     #expect(error?.message.contains(message) == true, "\(error?.message ?? "")")
     #expect(error?.exitStatus == 2)
   }
-}
 
-@Suite
-struct ExampleConfigurationTests {
-  static let examples = FixtureProject.fixtures
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .appendingPathComponent("examples")
+  @Test(arguments: [
+    ("deadcode-swiftpm.yml", ProjectSettings.Kind.swiftpm),
+    ("deadcode-xcode.yml", .xcode),
+    ("deadcode-cocoapods.yml", .xcode),
+  ])
+  func examplesInTheREADMEParse(name: String, kind: ProjectSettings.Kind) throws {
+    // given
+    let examples = FixtureProject.fixtures
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("examples")
 
-  @Test(arguments: ["deadcode-swiftpm.yml", "deadcode-xcode.yml", "deadcode-cocoapods.yml"])
-  func examplesInTheREADMEParse(name: String) throws {
     // when
-    let configuration = try ConfigurationLoader.load(root: Self.examples, path: name)
+    let configuration = try ConfigurationLoader.load(root: examples, path: name)
 
-    // then
+    // then: a missing example would silently load the defaults.
+    #expect(configuration.project.kind == kind)
     #expect(configuration.sourcePath == name)
+    // The gate must recognize its own file even with a leading "./".
+    #expect(try ConfigurationLoader.load(root: examples, path: "./\(name)") == configuration)
   }
 }

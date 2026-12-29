@@ -143,7 +143,7 @@ struct TriageTests {
       project.remove()
     }
     try project.write(Self.source, to: "Sources/App/Main.swift")
-    let all = [
+    let common = [
       Self.finding(6, 8, "enumelement", "slow"),
       Self.finding(10, 7, "var.instance", "id"),
       Self.finding(14, 8, "function.method.instance", "load()"),
@@ -159,8 +159,6 @@ struct TriageTests {
     let render = Self.finding(22, 8, "function.method.instance", "render()")
     var publicRender = render
     publicRender.hints = ["redundantPublicAccessibility"]
-    let production =
-      all + [Self.finding(39, 6, "function.free", "makeStoreForTesting()"), render]
     let isolation = Self.finding(41, 14, "var.parameter", "isolation")
     let dismiss = Self.finding(51, 39, "var.instance", "dismiss")
     let conformance = PeripheryFinding(
@@ -171,17 +169,25 @@ struct TriageTests {
       hints: ["redundantConformance"]
     )
 
+    let seam = Self.finding(39, 6, "function.free", "makeStoreForTesting()")
+    let all = common + [isolation, dismiss, conformance, publicRender]
+    let production = common + [seam, render, isolation, dismiss]
+    let model = try project.load()
+    func rendered(_ all: [PeripheryFinding], _ production: [PeripheryFinding]) -> String {
+      TriageReport(
+        all: all,
+        production: production,
+        model: model,
+        configuration: Configuration(),
+        sourceRoot: project.root
+      ).render()
+    }
+
     // when
-    let report = TriageReport(
-      all: (all + [isolation, dismiss, conformance, publicRender]).shuffled(),
-      production: production + [isolation, dismiss],
-      model: try project.load(),
-      configuration: Configuration(),
-      sourceRoot: project.root
-    )
-    .render()
+    let report = rendered(all, production)
 
     // then
+    #expect(report == rendered(all.reversed(), production.reversed()))
     for (declaration, notes) in Self.expectedRows {
       let row = "| Sources/App/Main.swift:\(declaration) | \(notes) |"
       #expect(report.contains(row), "missing: \(row)")
@@ -303,36 +309,5 @@ struct TriageTests {
     #expect(
       report.contains("| Kit/Inspector.swift:6:8 | function.method.instance | `showError()` | - |")
     )
-  }
-
-  @Test
-  func shuffledScansGiveTheSameReport() throws {
-    // given
-    let project = try FixtureProject.copy("GatePackage")
-    defer {
-      project.remove()
-    }
-    try project.write(Self.source, to: "Sources/App/Main.swift")
-    let findings = [
-      Self.finding(6, 8, "enumelement", "slow"),
-      Self.finding(14, 8, "function.method.instance", "load()"),
-      Self.finding(31, 8, "function.method.instance", "helper()"),
-    ]
-    let model = try project.load()
-
-    // when
-    let reports = (0..<3).map { _ in
-      TriageReport(
-        all: findings.shuffled(),
-        production: findings.shuffled(),
-        model: model,
-        configuration: Configuration(),
-        sourceRoot: project.root
-      )
-      .render()
-    }
-
-    // then
-    #expect(Set(reports).count == 1)
   }
 }

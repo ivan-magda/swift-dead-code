@@ -113,15 +113,21 @@ struct PruneSelectionTests {
       // App reaches Libs/Shared two levels up, and through it Libs/Core.
       (
         ["Apps/App": ["../../Libs/Shared"], "Libs/Shared": ["../Core"], "Libs/Core": []],
-        "Apps/App", ["../../Libs/Shared", "../../Libs/Core"]
+        "Apps/App", "work", ["../../Libs/Shared", "../../Libs/Core"]
       ),
-      // Kit holds App: Kit's copy needs a directory of its own, named Kit.
-      (["Kit/Examples/App": ["../.."], "Kit": []], "Kit/Examples/App", ["../.."]),
+      // Kit holds both App and its output. Its copy needs a directory of its own, named Kit.
+      (
+        ["Kit/Examples/App": ["../.."], "Kit": []], "Kit/Examples/App", "Kit/Examples/out",
+        ["../.."]
+      ),
+      // The output sits inside the project, outside `.build`.
+      (["App": []], "App", "App/tmp/scan", []),
     ]
   )
-  func everyLocalPackageLeadsToACopyOfTheSameName(
+  func workingCopyPreservesPackageNamesAndExcludesPreviousOutput(
     packages: [String: [String]],
     project: String,
+    output: String,
     reached: [String]
   ) throws {
     // given: packages below a temporary directory that depend on each other by path.
@@ -139,18 +145,23 @@ struct PruneSelectionTests {
     let root = directory.appendingPathComponent(project)
     _ = try ProcessRunner().output(of: Command("git", ["init", "--quiet"], in: root))
     let model = try ProjectLoader().load(root: root, configuration: Configuration())
-    let work = directory.appendingPathComponent("work/source")
+    let out = directory.appendingPathComponent(output)
+    let work = out.appendingPathComponent("source")
+    try TextFiles.write("previous run\n", to: out.appendingPathComponent("report.md"))
 
     // when
-    let workingCopy = try WorkingCopy(
-      model: model,
-      directory: work,
-      output: directory.appendingPathComponent("work")
-    )
+    let workingCopy = try WorkingCopy(model: model, directory: work, output: out)
     try workingCopy.refresh()
 
     // then: each path leads from the copy, inside the work directory, to a package whose
     // directory has the name SwiftPM takes as its identity.
+    let files = try FileManager.default.subpathsOfDirectory(atPath: work.path)
+    #expect(!files.contains { $0.hasSuffix("report.md") })
+    #expect(
+      FileManager.default.fileExists(
+        atPath: workingCopy.copy.appendingPathComponent("Package.swift").path
+      )
+    )
     for path in reached {
       let copied = workingCopy.copy.appendingPathComponent(path).standardizedFileURL
       let original = root.appendingPathComponent(path).standardizedFileURL
@@ -160,46 +171,6 @@ struct PruneSelectionTests {
         FileManager.default.fileExists(atPath: copied.appendingPathComponent("Package.swift").path)
       )
     }
-  }
-
-  @Test(
-    arguments: [
-      // Kit holds App, and the output sits in Kit beside App.
-      (["Kit/Examples/App": ["../.."], "Kit": []], "Kit/Examples/App", "Kit/Examples/out"),
-      // The output sits inside the project, outside `.build`.
-      (["App": []], "App", "App/tmp/scan"),
-    ]
-  )
-  func noCopyTakesInTheOutputDirectory(
-    packages: [String: [String]],
-    project: String,
-    output: String
-  ) throws {
-    // given: a report that the previous run left in the output directory.
-    let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("swift-dead-code-tests-\(UUID().uuidString)")
-    defer {
-      try? FileManager.default.removeItem(at: directory)
-    }
-    for (path, dependencies) in packages {
-      try FixtureProject.writePackage(
-        at: directory.appendingPathComponent(path),
-        dependencies: dependencies
-      )
-    }
-    let root = directory.appendingPathComponent(project)
-    _ = try ProcessRunner().output(of: Command("git", ["init", "--quiet"], in: root))
-    let model = try ProjectLoader().load(root: root, configuration: Configuration())
-    let out = directory.appendingPathComponent(output)
-    try TextFiles.write("previous run\n", to: out.appendingPathComponent("report.md"))
-
-    // when
-    try WorkingCopy(model: model, directory: out.appendingPathComponent("source"), output: out)
-      .refresh()
-
-    // then
-    let copied = FileManager.default.enumerator(atPath: out.appendingPathComponent("source").path)
-    #expect(!(copied?.allObjects as? [String] ?? []).contains { $0.hasSuffix("report.md") })
   }
 
   @Test(.enabled(if: Tools.hasXcodeGen))
