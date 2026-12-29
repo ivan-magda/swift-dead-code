@@ -16,16 +16,25 @@ struct GateTests {
     // when
     let gate = Gate(model: try project.load(), configuration: Configuration())
     let findings = try gate.findings()
+    let report = gate.report(for: findings)
+    let json = try gate.json(for: findings)
 
     // then
     #expect(
-      gate.report(for: findings) == """
+      report == """
         asset Sources/App/Media.xcassets/LegacyIcon.imageset
         dependency App Spare
         file Scripts/Forgotten.swift
         file docs/orphan-note.txt
         """
     )
+    #expect(json.contains(#""subject" : "App Spare""#))
+
+    // A fresh read must give byte-identical reports.
+    let second = Gate(model: try project.load(), configuration: Configuration())
+    let repeated = try second.findings()
+    #expect(second.report(for: repeated) == report)
+    #expect(try second.json(for: repeated) == json)
     #expect(try project.status() == before)
   }
 
@@ -259,25 +268,6 @@ struct GateTests {
     #expect(
       !findings.contains(GateFinding(kind: .file, subject: "Sources/CSQLite/module.modulemap"))
     )
-  }
-
-  @Test
-  func sameInputGivesTheSameReportAndJSON() throws {
-    // given
-    let project = try FixtureProject.copy("GatePackage")
-    defer {
-      project.remove()
-    }
-    let gate = Gate(model: try project.load(), configuration: Configuration())
-
-    // when
-    let first = try gate.findings()
-    let second = try Gate(model: try project.load(), configuration: Configuration()).findings()
-
-    // then
-    #expect(gate.report(for: first) == gate.report(for: second))
-    #expect(try gate.json(for: first) == gate.json(for: second))
-    #expect(try gate.json(for: first).contains(#""subject" : "App Spare""#))
   }
 }
 

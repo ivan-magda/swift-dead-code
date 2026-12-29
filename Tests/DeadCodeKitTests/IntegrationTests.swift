@@ -53,11 +53,19 @@ struct IntegrationTests {
 
   @Test(.timeLimit(.minutes(10)))
   func pruneRemovesUnusedImportsAndKeepsBorrowedOnes() throws {
-    // given
+    // given: SwiftPM 6 reads Package@swift-6.swift instead of Package.swift, and its
+    // PackageDescription 5.7 has no enableUpcomingFeature.
     let project = try FixtureProject.copy("ScanPackage")
     defer {
       project.remove()
     }
+    let manifest = try #require(project.read("Package.swift"))
+    try project.write(
+      manifest.replacingOccurrences(of: "6.0", with: "5.7")
+        .replacingOccurrences(of: ".v14", with: ".v13"),
+      to: "Package@swift-6.swift"
+    )
+    _ = try project.git(["add", "--all"])
     let configuration = Configuration()
     let model = try project.load(configuration)
     var options = PruneOptions(work: project.scratch)
@@ -87,6 +95,7 @@ struct IntegrationTests {
     )
     let patch = try #require(TextFiles.read(project.scratch.appendingPathComponent("prune.patch")))
     #expect(patch.hasPrefix("--- a/Sources/Lib/Unneeded.swift\n+++ b/Sources/Lib/Unneeded.swift\n"))
+    #expect(!patch.contains("Twin.swift"))
     #expect(try project.status() == before)
     _ = try project.git([
       "apply", "--check", project.scratch.appendingPathComponent("prune.patch").path,
@@ -134,11 +143,12 @@ struct IntegrationTests {
     }
     let manifest = try #require(project.read("Package.swift"))
     try project.write(
-      manifest.replacingOccurrences(
-        of: #".target(name: "Lib", dependencies: ["Helper"]),"#,
-        with: #".target(name: "Facade", dependencies: ["Helper"]),"#
-          + #"\#n    .target(name: "Lib", dependencies: ["Helper", "Facade"]),"#
-      ),
+      manifest + """
+
+        package.targets.append(.target(name: "Facade", dependencies: ["Helper"]))
+        package.targets.first { $0.name == "Lib" }?.dependencies.append("Facade")
+
+        """,
       to: "Package.swift"
     )
     try project.write("@_exported import Helper\n", to: "Sources/Facade/Facade.swift")
@@ -152,19 +162,27 @@ struct IntegrationTests {
     var options = PruneOptions(work: project.scratch)
     options.files = ["Sources/Lib/Twin.swift"]
     options.lockName = Self.lockName
+    var progress: [String] = []
 
     // when
     let (_, removable) = try ImportPruner(
       model: try project.load(configuration),
       configuration: configuration,
       options: options,
-      progress: { _ in },
+      progress: { progress.append($0) },
       output: { _ in }
     )
     .run()
 
     // then
     #expect(removable == 0)
+    #expect(
+      progress.contains(
+        "prune: kept Sources/Lib/Twin.swift:1 (import Facade): the file borrows it"
+      )
+    )
+    let patch = try #require(TextFiles.read(project.scratch.appendingPathComponent("prune.patch")))
+    #expect(patch.isEmpty)
   }
 
   @Test(.timeLimit(.minutes(10)))
@@ -231,72 +249,11 @@ struct IntegrationTests {
     // then
     #expect(error?.message == "not checked: Lib")
   }
-
-  @Test(.timeLimit(.minutes(10)))
-  func theStrictCheckReachesAnOldVersionSpecificManifest() throws {
-    // given: SwiftPM 6 reads Package@swift-6.swift instead of Package.swift, and its
-    // PackageDescription 5.7 has no enableUpcomingFeature.
-    let project = try FixtureProject.copy("ScanPackage")
-    defer {
-      project.remove()
-    }
-    let manifest = try #require(project.read("Package.swift"))
-    try project.write(
-      manifest.replacingOccurrences(of: "6.0", with: "5.7")
-        .replacingOccurrences(of: ".v14", with: ".v13"),
-      to: "Package@swift-6.swift"
-    )
-    let configuration = Configuration()
-    var options = PruneOptions(work: project.scratch)
-    options.all = true
-    options.lockName = Self.lockName
-    var progress: [String] = []
-
-    // when
-    let (_, removable) = try ImportPruner(
-      model: try project.load(configuration),
-      configuration: configuration,
-      options: options,
-      progress: { progress.append($0) },
-      output: { _ in }
-    )
-    .run()
-
-    // then: Twin.swift compiles without its import only by borrowing Greeter.swift's.
-    #expect(removable == 1)
-    #expect(
-      progress.contains("prune: kept Sources/Lib/Twin.swift:1 (import Helper): the file borrows it")
-    )
-  }
 }
 
 // MARK: - Local Packages Outside the Project
 
 extension IntegrationTests {
-  @Test(.enabled(if: Tools.hasPeriphery), .timeLimit(.minutes(10)))
-  func scanBuildsAProjectThatDependsOnALocalPackageBesideIt() throws {
-    // given
-    let project = try FixtureProject.copy("ScanPackage")
-    defer {
-      project.remove()
-    }
-    try Self.addSharedPackageBeside(project)
-    let configuration = Configuration()
-
-    // when
-    try ScanRunner(
-      model: try project.load(configuration),
-      configuration: configuration,
-      lockName: Self.lockName
-    )
-    .run(output: project.scratch, skipBuild: false) { _ in }
-
-    // then: Shared is a dependency, so its unused function is not the project's finding.
-    let all = try PeripheryFinding.read(project.scratch.appendingPathComponent("all.json"))
-    #expect(all.contains { $0.name == "forgottenHelper()" })
-    #expect(!all.contains { $0.name == "unusedShared()" })
-  }
-
   @Test(.timeLimit(.minutes(10)))
   func pruneBuildsAProjectThatDependsOnALocalPackageBesideIt() throws {
     // given
@@ -304,7 +261,16 @@ extension IntegrationTests {
     defer {
       project.remove()
     }
-    try Self.addSharedPackageBeside(project)
+    try FixtureProject.writePackage(
+      at: project.root.deletingLastPathComponent().appendingPathComponent("Shared"),
+      source: "public let sharedValue = 1\n"
+    )
+    try Self.dependOnPackageBeside(project, named: "Shared")
+    try project.write(
+      "import Shared\n\npublic let fromShared = sharedValue\n",
+      to: "Sources/Lib/Sharing.swift"
+    )
+    _ = try project.git(["add", "--all"])
     let unneeded = try #require(project.read("Sources/Lib/Unneeded.swift"))
     try project.write("import Shared\n" + unneeded, to: "Sources/Lib/Unneeded.swift")
     let configuration = Configuration()
@@ -324,9 +290,10 @@ extension IntegrationTests {
     )
     .run()
 
-    // then: Sharing.swift uses Shared; Unneeded.swift does not.
+    // then: Sharing.swift needs Shared. Only the Shared import in Unneeded.swift may go.
     #expect(removable == 1)
     #expect(printed.contains("Sources/Lib/Unneeded.swift:1: import Shared"))
+    #expect(printed.contains("\n1 of 2 candidate imports are removable."))
   }
 
   @Test(.enabled(if: Tools.hasPeriphery), .timeLimit(.minutes(10)))
@@ -344,7 +311,8 @@ extension IntegrationTests {
     )
     try FixtureProject.writePackage(
       at: project.root.deletingLastPathComponent().appendingPathComponent("Client"),
-      source: "import Core\n\npublic let clientValue = onlyClientUses()\n",
+      source: "import Core\n\npublic let clientValue = onlyClientUses()\n\n"
+        + "public func unusedInClient() -> Int {\n  2\n}\n",
       dependencies: ["../ScanPackage/Packages/Core"],
       products: ["Core"]
     )
@@ -369,42 +337,28 @@ extension IntegrationTests {
     )
     .run(output: project.scratch, skipBuild: false) { _ in }
 
-    // then: Core is the project's code, though Client reaches it from outside, and Client's
-    // call keeps Core's function.
+    // then: report the project's code, including Core. Client's calls count, but its own
+    // unused declarations belong to the dependency.
     let all = try PeripheryFinding.read(project.scratch.appendingPathComponent("all.json"))
-    #expect(all.contains { $0.name == "unusedInCore()" })
-    #expect(!all.contains { $0.name == "onlyClientUses()" })
-  }
-
-  /// Puts Shared, a package of its own, beside the project, and makes Lib use it through
-  /// `.package(path: "../Shared")` in `Sources/Lib/Sharing.swift`.
-  static func addSharedPackageBeside(_ project: FixtureProject) throws {
-    try FixtureProject.writePackage(
-      at: project.root.deletingLastPathComponent().appendingPathComponent("Shared"),
-      source: "public let sharedValue = 1\n\npublic func unusedShared() -> Int {\n  2\n}\n"
-    )
-    try dependOnPackageBeside(project, named: "Shared")
-    try project.write(
-      "import Shared\n\npublic let fromShared = sharedValue\n",
-      to: "Sources/Lib/Sharing.swift"
-    )
-    _ = try project.git(["add", "--all"])
+    let names = Set(all.map(\.name))
+    #expect(names.contains("forgottenHelper()"))
+    #expect(names.contains("unusedInCore()"))
+    #expect(!names.contains("onlyClientUses()"))
+    #expect(!names.contains("unusedInClient()"))
   }
 
   /// Makes Lib use the library `name` of the package `../<name>`.
   static func dependOnPackageBeside(_ project: FixtureProject, named name: String) throws {
     let manifest = try #require(project.read("Package.swift"))
     try project.write(
-      manifest
-        .replacingOccurrences(
-          of: "  targets: [",
-          with: #"  dependencies: [.package(path: "../\#(name)")],"# + "\n  targets: ["
+      manifest + """
+
+        package.dependencies.append(.package(path: "../\(name)"))
+        package.targets.first { $0.name == "Lib" }?.dependencies.append(
+          .product(name: "\(name)", package: "\(name)")
         )
-        .replacingOccurrences(
-          of: #".target(name: "Lib", dependencies: ["Helper"]),"#,
-          with: #".target(name: "Lib", dependencies: ["Helper", "#
-            + #".product(name: "\#(name)", package: "\#(name)")]),"#
-        ),
+
+        """,
       to: "Package.swift"
     )
   }
